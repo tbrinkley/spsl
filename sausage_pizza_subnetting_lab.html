@@ -119,6 +119,30 @@
     ::-webkit-scrollbar-thumb { background: #2e3b59; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #f59e0b; }
   </style>
+  <!-- Google Analytics 4 (EDDI) -->
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag() {
+      window.dataLayer.push(arguments);
+    }
+    window.gtag = window.gtag || gtag;
+    (function () {
+      var isLocalPreview =
+        window.location.protocol === 'file:' ||
+        window.location.hostname === 'localhost' ||
+        window.location.hostname === '127.0.0.1';
+      window.__ga4Enabled = !isLocalPreview;
+      if (isLocalPreview) return;
+
+      var gtagScript = document.createElement('script');
+      gtagScript.async = true;
+      gtagScript.src = 'https://www.googletagmanager.com/gtag/js?id=G-73MT2SKH8F';
+      document.head.appendChild(gtagScript);
+
+      gtag('js', new Date());
+      gtag('config', 'G-73MT2SKH8F');
+    })();
+  </script>
 </head>
 <body class="min-h-screen bg-[#080a10] text-slate-100 antialiased selection:bg-amber-500 selection:text-slate-950">
 
@@ -1067,6 +1091,130 @@
     };
 
     // =========================================================================
+    // GOOGLE ANALYTICS 4 (GA4) — STANDARDIZED MULTI-COURSE LAB TRACKING
+    // =========================================================================
+    const GA4_CONFIG = {
+      courseName: 'CBIS 15',
+      labName: 'Sausage Pizza Subnetting Lab',
+      labMode: 'standard',
+      totalMilestones: 10,
+      completeStorageKey: 'spsl_ga4_lab_complete_v1'
+    };
+
+    const ga4ProgressSentMilestones = new Set();
+    let ga4LabCompleteSentInSession = false;
+    let ga4CertificateDownloaded = false;
+
+    // Active elapsed time tracker (pauses while tab is hidden)
+    let activeElapsedMs = 0;
+    let activeSegmentStart = document.hidden ? null : Date.now();
+
+    function syncActiveElapsedTimer() {
+      const now = Date.now();
+      if (document.hidden) {
+        if (activeSegmentStart !== null) {
+          activeElapsedMs += Math.max(0, now - activeSegmentStart);
+          activeSegmentStart = null;
+        }
+      } else if (activeSegmentStart === null) {
+        activeSegmentStart = now;
+      }
+    }
+
+    document.addEventListener('visibilitychange', syncActiveElapsedTimer);
+
+    function getActiveElapsedSeconds() {
+      let totalMs = activeElapsedMs;
+      if (!document.hidden && activeSegmentStart !== null) {
+        totalMs += Math.max(0, Date.now() - activeSegmentStart);
+      }
+      return Math.max(0, Math.round(totalMs / 1000));
+    }
+
+    function getCompletedMilestonesCount() {
+      let completed = 0;
+      for (let t = 0; t < GA4_CONFIG.totalMilestones; t++) {
+        if (practiceTabsState[t] && practiceTabsState[t].verified) completed++;
+      }
+      return completed;
+    }
+
+    function getHighestLevelLabel() {
+      const highestLevel = Math.max(0, Math.min(GA4_CONFIG.totalMilestones, maxUnlockedTab));
+      return `Level ${highestLevel}`;
+    }
+
+    function getNormalizedLabScore() {
+      const earned = getCompletedMilestonesCount();
+      return Math.round((earned / GA4_CONFIG.totalMilestones) * 1000) / 10;
+    }
+
+    function hasStoredLabCompleteFlag() {
+      try {
+        return window.localStorage.getItem(GA4_CONFIG.completeStorageKey) === 'true';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function persistLabCompleteFlag() {
+      try {
+        window.localStorage.setItem(GA4_CONFIG.completeStorageKey, 'true');
+      } catch (e) {
+        // Ignore storage restrictions in private browsing or embedded sandboxes
+      }
+    }
+
+    // Build ONLY the 5 standardized non-PII Custom Dimensions (FERPA-safe)
+    function buildGa4BaseDimensions(certificateDownloadedOverride) {
+      const downloaded =
+        typeof certificateDownloadedOverride === 'boolean'
+          ? certificateDownloadedOverride
+          : ga4CertificateDownloaded;
+      return {
+        course_name: GA4_CONFIG.courseName,
+        lab_name: GA4_CONFIG.labName,
+        lab_highest_level: getHighestLevelLabel(),
+        lab_mode: GA4_CONFIG.labMode,
+        lab_certificate_downloaded: downloaded ? 'yes' : 'no'
+      };
+    }
+
+    function sendGa4Event(eventName, params) {
+      if (!window.__ga4Enabled || typeof window.gtag !== 'function') return false;
+      window.gtag('event', eventName, params);
+      return true;
+    }
+
+    // Fire once each time a student newly completes a milestone (5 dimensions only; no metrics)
+    function trackGa4LabProgress(completedTabIndex) {
+      if (ga4ProgressSentMilestones.has(completedTabIndex)) return;
+      ga4ProgressSentMilestones.add(completedTabIndex);
+      sendGa4Event('lab_progress', buildGa4BaseDimensions());
+    }
+
+    // Fire ONCE when the entire lab is finished (guarded by localStorage + session flag)
+    function trackGa4LabCompleteOnce() {
+      if (getCompletedMilestonesCount() < GA4_CONFIG.totalMilestones) return;
+      if (ga4LabCompleteSentInSession || hasStoredLabCompleteFlag()) return;
+      const sent = sendGa4Event('lab_complete', {
+        ...buildGa4BaseDimensions(),
+        lab_score: getNormalizedLabScore(),
+        time_spent: getActiveElapsedSeconds()
+      });
+      if (sent) {
+        ga4LabCompleteSentInSession = true;
+        persistLabCompleteFlag();
+      }
+    }
+
+    // Fire when student downloads certificate (5 dimensions with lab_certificate_downloaded: "yes"; no metrics)
+    function trackGa4CertificateDownload() {
+      ga4CertificateDownloaded = true;
+      sendGa4Event('certificate_download', buildGa4BaseDimensions(true));
+    }
+
+    // =========================================================================
     // PER-BOX SPEAKER INJECTION & CLICK-AWAY AUTO-STOP ENGINE
     // =========================================================================
     let activeSpeakerBtn = null;
@@ -1953,8 +2101,12 @@
     }
 
     function completeTab0AndUnlockTab1() {
+      const wasVerified = practiceTabsState[0].verified;
       practiceTabsState[0].verified = true;
       unlockUpToTab(1);
+      if (!wasVerified) {
+        trackGa4LabProgress(0);
+      }
       playVictoryCheer();
       launchConfetti();
       trySwitchTab(1);
@@ -1966,6 +2118,7 @@
         showLockedToast('Please type an IPv4 address into Step 1 on Tab 1 (or choose one of the Single-Use Examples) before unlocking Tab 2!');
         return;
       }
+      const wasVerified = practiceTabsState[1].verified;
       practiceTabsState[1].verified = true;
       if (currentState.ipEntered[0]) {
         const carryIp = [...currentState.ip];
@@ -1975,6 +2128,9 @@
         }
       }
       unlockUpToTab(2);
+      if (!wasVerified) {
+        trackGa4LabProgress(1);
+      }
       playVictoryCheer();
       launchConfetti();
       trySwitchTab(2);
@@ -2168,9 +2324,16 @@
 
     function markCurrentPracticeTabVerified() {
       const st = practiceTabsState[activeTab];
+      const wasVerified = st.verified;
       st.verified = true;
       st.lockedIpStr = st.ip.join('.');
       unlockUpToTab(Math.min(10, activeTab + 1));
+      if (!wasVerified) {
+        trackGa4LabProgress(activeTab);
+      }
+      if (activeTab === 9) {
+        trackGa4LabCompleteOnce();
+      }
       playVictoryCheer();
       launchConfetti();
     }
@@ -3367,6 +3530,7 @@
       link.download = `BCC_CBIS15_Subnetting_Certificate_${safeName}.png`;
       link.href = canvas.toDataURL('image/png');
       link.click();
+      trackGa4CertificateDownload();
     }
 
     // Header Summary Speaker Button
